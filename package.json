@@ -1,0 +1,25 @@
+{
+  "name": "bug-report-assistant",
+  "version": "0.1.0",
+  "description": "Local MCP server for assembling and submitting bug reports",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "mcp": "npm run --silent build && node dist/index.js",
+    "test": "npm run --silent build && node --test tests/*.test.mjs",
+    "setup:local-token": "node scripts/store-local-token.mjs",
+    "check:asana": "npm run --silent build && node scripts/check-asana-auth.mjs"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  }
+}
