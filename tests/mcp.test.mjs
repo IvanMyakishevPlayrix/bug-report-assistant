@@ -18,10 +18,11 @@ test("stdio MCP server starts and advertises the Asana connection check", async 
   try {
     await client.connect(transport);
     const result = await client.listTools();
-    assert.deepEqual(
-      result.tools.map((tool) => tool.name),
-      ["verify_asana_connection"],
-    );
+    assert.deepEqual(result.tools.map((tool) => tool.name), [
+      "verify_asana_connection",
+      "list_fishdom_apps",
+      "download_fishdom_bug_files",
+    ]);
   } finally {
     await client.close();
   }

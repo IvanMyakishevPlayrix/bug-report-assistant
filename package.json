@@ -5,10 +5,12 @@
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc --project tsconfig.json",
+    "build:ios-helper": "sh scripts/build-ios-helper.sh",
     "mcp": "npm run --silent build && node dist/index.js",
     "test": "npm run --silent build && node --test tests/*.test.mjs",
     "setup:local-token": "node scripts/store-local-token.mjs",
-    "check:asana": "npm run --silent build && node scripts/check-asana-auth.mjs"
+    "check:asana": "npm run --silent build && node scripts/check-asana-auth.mjs",
+    "check:ios": "npm run --silent build && node scripts/check-ios-download.mjs"
   },
   "type": "module",
   "engines": {

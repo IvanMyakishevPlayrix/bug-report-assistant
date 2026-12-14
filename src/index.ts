@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { getAsanaAccessToken } from "./credentials.js";
+import { copyIosBugFiles, listFishdomApps } from "./ios.js";
 
 interface AsanaUser {
   gid: string;
@@ -62,6 +63,57 @@ server.registerTool(
     const user = await getCurrentAsanaUser();
     return {
       content: [{ type: "text", text: JSON.stringify(user) }],
+    };
+  },
+);
+
+server.registerTool(
+  "list_fishdom_apps",
+  {
+    title: "Find Fishdom apps on the connected iPhone",
+    description:
+      "Return bundle IDs of installed apps whose identifier or display name contains Fishdom. Does not inspect app files.",
+    inputSchema: z.object({}),
+    annotations: {
+      readOnlyHint: true,
+      openWorldHint: false,
+    },
+  },
+  async () => {
+    const bundleIds = listFishdomApps();
+    return {
+      content: [
+        {
+          type: "text",
+          text: bundleIds.length
+            ? JSON.stringify(bundleIds)
+            : "No installed Fishdom app was found on the connected iPhone.",
+        },
+      ],
+    };
+  },
+);
+
+server.registerTool(
+  "download_fishdom_bug_files",
+  {
+    title: "Download Fishdom bug-report files",
+    description:
+      "Copy only Documents/GameInfo.xml and Documents/Logs/log.txt from the confirmed Fishdom app over USB using House Arrest and AFC. Copies bytes as-is without reading or parsing file contents.",
+    inputSchema: z.object({
+      bundleId: z.string().min(1).max(255).regex(/^[A-Za-z0-9.-]+$/),
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  async ({ bundleId }) => {
+    const files = await copyIosBugFiles(bundleId);
+    return {
+      content: [{ type: "text", text: JSON.stringify(files) }],
     };
   },
 );
