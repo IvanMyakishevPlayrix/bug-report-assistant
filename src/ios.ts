@@ -2,11 +2,17 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export interface CopiedIosFile {
   path: string;
+  sizeBytes: number;
+}
+
+export interface LatestIosVideo {
+  remotePath: string;
+  modifiedAt: string;
   sizeBytes: number;
 }
 
@@ -71,12 +77,14 @@ function runHelper(args: string[]): string {
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
   } catch (error) {
+    const stderrValue =
+      error instanceof Error && "stderr" in error ? error.stderr : undefined;
     const stderr =
-      error instanceof Error &&
-      "stderr" in error &&
-      Buffer.isBuffer(error.stderr)
-        ? error.stderr.toString("utf8").trim()
-        : "";
+      typeof stderrValue === "string"
+        ? stderrValue.trim()
+        : Buffer.isBuffer(stderrValue)
+          ? stderrValue.toString("utf8").trim()
+          : "";
     throw new Error(stderr || "The iOS helper failed.", { cause: error });
   }
 }
@@ -121,6 +129,85 @@ export async function copyIosBugFiles(
     );
 
     return copied;
+  } catch (error) {
+    await rm(destination, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function readLatestIosVideo(device: string): LatestIosVideo {
+  const output = runHelper(["latest-video", device]);
+  const [remotePath, modifiedAtText, sizeText, ...extra] = output.split("\t");
+  if (!remotePath || !modifiedAtText || !sizeText || extra.length > 0) {
+    throw new Error("The iOS helper returned invalid video metadata.");
+  }
+
+  const modifiedAtSeconds = Number(modifiedAtText);
+  const sizeBytes = Number(sizeText);
+  const modifiedAt = new Date(modifiedAtSeconds * 1000);
+  if (
+    !Number.isSafeInteger(modifiedAtSeconds) ||
+    modifiedAtSeconds < 0 ||
+    !Number.isSafeInteger(sizeBytes) ||
+    sizeBytes < 0 ||
+    Number.isNaN(modifiedAt.getTime())
+  ) {
+    throw new Error("The iOS helper returned invalid video metadata.");
+  }
+
+  return { remotePath, modifiedAt: modifiedAt.toISOString(), sizeBytes };
+}
+
+export function findLatestIosVideo(): LatestIosVideo {
+  return readLatestIosVideo(getSingleConnectedDevice());
+}
+
+export async function downloadLatestIosVideo(
+  expectedVideo: LatestIosVideo,
+): Promise<CopiedIosFile> {
+  const device = getSingleConnectedDevice();
+  const currentVideo = readLatestIosVideo(device);
+  if (
+    currentVideo.remotePath !== expectedVideo.remotePath ||
+    currentVideo.modifiedAt !== expectedVideo.modifiedAt ||
+    currentVideo.sizeBytes !== expectedVideo.sizeBytes
+  ) {
+    throw new Error(
+      "The newest iOS video changed since it was shown. Find and confirm the latest video again.",
+    );
+  }
+
+  const pathParts = expectedVideo.remotePath.split("/");
+  const filename = basename(expectedVideo.remotePath);
+  if (
+    !expectedVideo.remotePath.startsWith("/DCIM/") ||
+    pathParts.some((part) => part === "." || part === "..") ||
+    !/\.(mov|mp4|m4v)$/i.test(filename)
+  ) {
+    throw new Error("The selected video path is not a supported file under /DCIM.");
+  }
+
+  const root = join(
+    homedir(),
+    "Library",
+    "Application Support",
+    "Bug Report Assistant",
+    "staging",
+  );
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  await chmod(root, 0o700);
+
+  const destination = await mkdtemp(join(root, "video-report-"));
+  await chmod(destination, 0o700);
+  const localPath = join(destination, filename);
+
+  try {
+    runHelper(["copy-video", device, expectedVideo.remotePath, localPath]);
+    const info = await stat(localPath);
+    if (!info.isFile() || info.size !== expectedVideo.sizeBytes) {
+      throw new Error("The downloaded video does not match the confirmed metadata.");
+    }
+    return { path: localPath, sizeBytes: info.size };
   } catch (error) {
     await rm(destination, { recursive: true, force: true });
     throw error;

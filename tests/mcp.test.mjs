@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
-test("stdio MCP server starts and advertises the Asana connection check", async () => {
+test("stdio MCP server starts and advertises its workflow tools", async () => {
   const transport = new StdioClientTransport({
     command: "npm",
     args: ["run", "--silent", "mcp"],
@@ -22,6 +22,14 @@ test("stdio MCP server starts and advertises the Asana connection check", async 
       "verify_asana_connection",
       "list_fishdom_apps",
       "download_fishdom_bug_files",
+      "find_latest_ios_video",
+      "download_latest_ios_video",
+      "configure_google_drive_client",
+      "start_google_drive_authorization",
+      "complete_google_drive_authorization",
+      "verify_google_drive_connection",
+      "upload_video_and_get_public_link",
+      "create_video_test_task",
     ]);
   } finally {
     await client.close();
