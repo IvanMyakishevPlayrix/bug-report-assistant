@@ -3,7 +3,11 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { createVideoTestTask, getCurrentAsanaUser } from "./asana.js";
+import {
+  attachStagedFileToAsanaTask,
+  createVideoTestTask,
+  getCurrentAsanaUser,
+} from "./asana.js";
 import { getAsanaAccessToken } from "./credentials.js";
 import {
   completeGoogleDriveAuthorization,
@@ -277,6 +281,31 @@ server.registerTool(
     const task = await createVideoTestTask(videoUrl);
     return {
       content: [{ type: "text", text: JSON.stringify(task) }],
+    };
+  },
+);
+
+server.registerTool(
+  "attach_staged_file_to_asana_task",
+  {
+    title: "Attach a staged file to an Asana task",
+    description:
+      "Upload one non-empty file from the private report staging folder to a task in Playrix My Tasks, then verify it appears in the task's attachments. Does not expose file contents or credentials.",
+    inputSchema: z.object({
+      taskGid: z.string().regex(/^\d+$/).max(32),
+      localPath: z.string().min(1).max(4096),
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  async ({ taskGid, localPath }) => {
+    const attachment = await attachStagedFileToAsanaTask(taskGid, localPath);
+    return {
+      content: [{ type: "text", text: JSON.stringify(attachment) }],
     };
   },
 );

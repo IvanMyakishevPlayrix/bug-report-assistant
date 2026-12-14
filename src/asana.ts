@@ -1,7 +1,17 @@
+import { readFile, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { getAsanaAccessToken } from "./credentials.js";
 
 const workspaceId = "656176460444";
 const myTasksProjectId = "1204698004253123";
+const stagingRoot = resolve(
+  homedir(),
+  "Library",
+  "Application Support",
+  "Bug Report Assistant",
+  "staging",
+);
 
 interface AsanaUser {
   gid: string;
@@ -29,7 +39,7 @@ async function asanaRequest(
 ): Promise<Record<string, unknown>> {
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${getAsanaAccessToken()}`);
-  if (init.body && !headers.has("Content-Type")) {
+  if (typeof init.body === "string" && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   const response = await fetch(url, {
@@ -179,5 +189,135 @@ export async function createVideoTestTask(videoUrl: string): Promise<{
       task.permalink_url ??
       `https://app.asana.com/1/${workspaceId}/project/${myTasksProjectId}/task/${task.gid}`,
     notes: task.notes,
+  };
+}
+
+export async function attachStagedFileToAsanaTask(
+  taskGid: string,
+  localPath: string,
+): Promise<{
+  taskGid: string;
+  taskName: string;
+  taskUrl: string;
+  attachmentGid: string;
+  fileName: string;
+  sizeBytes: number;
+}> {
+  if (!/^\d+$/.test(taskGid)) {
+    throw new Error("The Asana task ID must contain only digits.");
+  }
+
+  const [stagingDirectory, filePath] = await Promise.all([
+    realpath(stagingRoot),
+    realpath(localPath),
+  ]);
+  const pathFromStaging = relative(stagingDirectory, filePath);
+  if (
+    !pathFromStaging ||
+    pathFromStaging === ".." ||
+    pathFromStaging.startsWith(`..${sep}`) ||
+    isAbsolute(pathFromStaging)
+  ) {
+    throw new Error("Only files inside the private report staging folder can be attached.");
+  }
+
+  const fileInfo = await stat(filePath);
+  if (!fileInfo.isFile() || fileInfo.size === 0) {
+    throw new Error("The staged attachment must be a non-empty regular file.");
+  }
+
+  const user = await getCurrentAsanaUser();
+  const taskResponse = await asanaRequest(
+    `https://app.asana.com/api/1.0/tasks/${encodeURIComponent(taskGid)}?opt_fields=gid,name,permalink_url,workspace.gid,assignee.gid,created_by.gid`,
+    {},
+    "Verifying the Asana attachment task",
+  );
+  if (
+    !isRecord(taskResponse.data) ||
+    taskResponse.data.gid !== taskGid ||
+    typeof taskResponse.data.name !== "string" ||
+    !isRecord(taskResponse.data.workspace) ||
+    taskResponse.data.workspace.gid !== workspaceId ||
+    !isRecord(taskResponse.data.assignee) ||
+    taskResponse.data.assignee.gid !== user.gid ||
+    !isRecord(taskResponse.data.created_by) ||
+    taskResponse.data.created_by.gid !== user.gid
+  ) {
+    throw new Error(
+      `Asana task ${taskGid} was not verified as created by and assigned to the authenticated user in the Playrix workspace.`,
+    );
+  }
+  const taskName = taskResponse.data.name;
+  const taskUrl =
+    typeof taskResponse.data.permalink_url === "string"
+      ? taskResponse.data.permalink_url
+      : `https://app.asana.com/1/${workspaceId}/task/${taskGid}`;
+
+  const fileName = basename(filePath);
+  const existingAttachments = await asanaRequest(
+    `https://app.asana.com/api/1.0/tasks/${encodeURIComponent(taskGid)}/attachments?opt_fields=gid,name`,
+    {},
+    "Checking existing Asana task attachments",
+  );
+  if (
+    !Array.isArray(existingAttachments.data) ||
+    existingAttachments.data.some(
+      (attachment) =>
+        isRecord(attachment) && attachment.name === fileName,
+    )
+  ) {
+    throw new Error(
+      `Could not verify existing Asana attachments or "${fileName}" is already attached.`,
+    );
+  }
+
+  const fileBytes = await readFile(filePath);
+  const form = new FormData();
+  form.set("parent", taskGid);
+  form.set(
+    "file",
+    new Blob([Uint8Array.from(fileBytes)], { type: "application/octet-stream" }),
+    fileName,
+  );
+  const uploaded = await asanaRequest(
+    "https://app.asana.com/api/1.0/attachments",
+    { method: "POST", body: form },
+    "Uploading the file to Asana",
+  );
+  if (
+    !isRecord(uploaded.data) ||
+    typeof uploaded.data.gid !== "string" ||
+    uploaded.data.name !== fileName
+  ) {
+    throw new Error("Asana returned incomplete attachment metadata after upload.");
+  }
+  const attachmentGid = uploaded.data.gid;
+
+  const verifiedAttachments = await asanaRequest(
+    `https://app.asana.com/api/1.0/tasks/${encodeURIComponent(taskGid)}/attachments?opt_fields=gid,name`,
+    {},
+    "Verifying the Asana task attachment",
+  );
+  if (
+    !Array.isArray(verifiedAttachments.data) ||
+    !verifiedAttachments.data.some(
+      (attachment) =>
+        isRecord(attachment) &&
+        attachment.gid === attachmentGid &&
+        attachment.name === fileName,
+    )
+  ) {
+    throw new Error(
+      `Asana uploaded attachment ${attachmentGid}, but it did not appear on task ${taskGid}.`,
+    );
+  }
+
+  return {
+    taskGid,
+    taskName,
+    taskUrl,
+    attachmentGid,
+    fileName,
+    sizeBytes: fileInfo.size,
   };
 }

@@ -4,7 +4,7 @@ A local MCP server for the chat-based bug-report workflow. The public `.mcp.json
 
 ## Current setup
 
-The MCP server exposes a read-only Asana connection check, copies the two requested files from the connected iPhone, finds and downloads its newest video recording, uses Google Drive API v3 to upload and share the video, and can create a verified Asana test task containing the video link.
+The MCP server exposes a read-only Asana connection check, copies the two requested files from the connected iPhone, finds and downloads its newest video recording, uses Google Drive API v3 to upload and share the video, and can create a verified Asana test task containing the video link. It can also upload a file from private staging directly to a task in Playrix My Tasks and verify the attachment.
 
 1. Install dependencies with `npm install`.
 2. Transfer the existing `ASANA_ACCESS_TOKEN` environment variable to `.env.local` with `npm run setup:local-token`. The file is created with mode `0600`; the command never prints the token.

@@ -30,6 +30,7 @@ test("stdio MCP server starts and advertises its workflow tools", async () => {
       "verify_google_drive_connection",
       "upload_video_and_get_public_link",
       "create_video_test_task",
+      "attach_staged_file_to_asana_task",
     ]);
   } finally {
     await client.close();
