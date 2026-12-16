@@ -231,7 +231,7 @@ async function main() {
     "\nConfiguration saved to .env.local with owner-only permissions.\n" +
       `Drive destination: ${folderPath}\n` +
       "Confirm that this folder already inherits the company's reader access; setup does not change sharing.\n" +
-      "Next: run `npm test`, then `npm run check:asana`, and start the MCP server from VS Code.\n" +
+      "Next: run `npm test`, then `npm run check:asana`, and start Claude Code in this folder.\n" +
       (configureDriveApi
         ? "After starting the server, complete the optional Drive OAuth flow with its start/complete authorization tools.\n"
         : "Drive API OAuth setup was skipped; the normal workflow does not require it, and LiteLLM is not required.\n"),

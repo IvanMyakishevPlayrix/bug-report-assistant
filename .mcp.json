@@ -3,8 +3,7 @@
     "bug-report-assistant": {
       "type": "stdio",
       "command": "npm",
-      "args": ["--prefix", "${workspaceFolder}", "run", "--silent", "mcp"],
-      "tools": ["*"]
+      "args": ["--prefix", "${CLAUDE_PROJECT_DIR:-.}", "run", "--silent", "mcp"]
     }
   }
 }
