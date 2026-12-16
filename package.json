@@ -8,6 +8,7 @@
     "build:ios-helper": "sh scripts/build-ios-helper.sh",
     "mcp": "npm run --silent build && node dist/index.js",
     "setup": "node scripts/setup.mjs",
+    "setup:allbuilds": "node scripts/setup-allbuilds.mjs",
     "test": "npm run --silent build && node --test tests/*.test.mjs",
     "setup:local-token": "node scripts/store-local-token.mjs",
     "check:asana": "npm run --silent build && node scripts/check-asana-auth.mjs",

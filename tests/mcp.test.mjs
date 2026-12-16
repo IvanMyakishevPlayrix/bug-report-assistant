@@ -7,6 +7,20 @@ import {
   buildBugReportNotes,
 } from "../dist/asana.js";
 import { parseLatestIosMediaMetadata } from "../dist/ios.js";
+import { formatAllBuildsDate, selectAllBuildsRecord } from "../dist/allbuilds.js";
+
+const header = {
+  buildName: "Fishdom iOS Ent RC 1030 (no tests) (auto build)",
+  buildVersion: "3790840",
+  appVersion: "10.3.1",
+  allBuildsUrl: "https://builds.playrix.com/allbuilds/builds/325195?version=1461428",
+  buildDateTime: "14.12.2026 13:27",
+};
+const headerLines = [
+  "Fishdom iOS Ent RC 1030 (no tests) (auto build)",
+  "Version 3790840 10.3.1 - https://builds.playrix.com/allbuilds/builds/325195?version=1461428",
+  "14.12.2026 13:27",
+];
 
 test("bug-report notes omit an unspecified expected result and absent video", () => {
   assert.equal(
@@ -18,8 +32,11 @@ test("bug-report notes omit an unspecified expected result and absent video", ()
       expectedResult: "",
       reproducibility: "Повторяется 3 из 3 попыток",
       hasVideo: false,
+      ...header,
     }),
     [
+      ...headerLines,
+      "",
       "Не зависит от устройства",
       "",
       "1. Открыть игру",
@@ -39,6 +56,7 @@ test("bug-report notes reject missing steps, actual result, or reproducibility",
     actualResult: "Игра зависает.",
     expectedResult: "",
     reproducibility: "Повторяется стабильно",
+    ...header,
   };
   assert.throws(
     () => buildBugReportNotes({ ...draft, steps: [] }),
@@ -65,6 +83,7 @@ test("bug-report notes include expected result and video only when present", () 
     reproducibility: "Повторяется стабильно",
     hasVideo: true,
     videoUrl,
+    ...header,
   };
   const notes = buildBugReportNotes(draft);
 
@@ -78,6 +97,55 @@ test("bug-report notes include expected result and video only when present", () 
   assert.throws(
     () => buildBugReportNotes({ ...draft, hasVideo: true, videoUrl: undefined }),
     /Google Drive video URL is required/,
+  );
+});
+
+test("bug-report notes require the AllBuilds build header", () => {
+  const draft = {
+    title: "Test report",
+    deviceDependency: "Не зависит от устройства",
+    steps: ["Открыть игру"],
+    actualResult: "Игра зависает.",
+    expectedResult: "",
+    reproducibility: "Повторяется стабильно",
+    ...header,
+  };
+  assert.ok(buildBugReportNotes(draft).startsWith(headerLines.join("\n") + "\n\nНе зависит"));
+  assert.match(
+    buildBugReportHtmlNotes(draft),
+    /<a href="https:\/\/builds\.playrix\.com\/allbuilds\/builds\/325195\?version=1461428">/,
+  );
+  for (const key of Object.keys(header)) {
+    assert.throws(() => buildBugReportNotes({ ...draft, [key]: "" }), /build header is required/);
+  }
+  assert.throws(
+    () => buildBugReportNotes({ ...draft, allBuildsUrl: "https://example.com/x" }),
+    /builds\.playrix\.com/,
+  );
+});
+
+test("AllBuilds lookup selects only the exact Fishdom iOS Ent record", () => {
+  const ios = {
+    id: 325195,
+    version_id: 1461428,
+    name: "Fishdom iOS Ent RC 1030 (no tests) (auto build)",
+    version_url: "https://builds.playrix.com/allbuilds/builds/325195?version=1461428",
+    push_timestamp: 1797251273,
+    bundle_version: "3790840 10.3.1",
+    bundle_id: "com.plr-ent.fishdom",
+    project: { name: "fishdom" },
+    store: { name: "ios" },
+    build_type: { name: "enterprise" },
+  };
+  const android = { ...ios, id: 1, bundle_version: "1003790840", store: { name: "gplay" } };
+  const record = selectAllBuildsRecord([android, ios], "3790840", "10.3.1");
+  assert.equal(record.name, ios.name);
+  assert.equal(record.url, ios.version_url);
+  assert.equal(record.buildDateTime, formatAllBuildsDate(1797251273));
+  assert.throws(() => selectAllBuildsRecord([android], "3790840", "10.3.1"), /no Fishdom iOS Ent build/);
+  assert.throws(
+    () => selectAllBuildsRecord([ios, { ...ios, id: 2 }], "3790840", "10.3.1"),
+    /2 Fishdom iOS Ent builds/,
   );
 });
 
@@ -132,6 +200,7 @@ test("stdio MCP server starts and advertises its workflow tools", async () => {
       "verify_google_drive_connection",
       "upload_video_and_get_link",
       "create_video_test_task",
+      "find_allbuilds_build",
       "create_bug_report_task",
       "attach_staged_file_to_asana_task",
     ]);

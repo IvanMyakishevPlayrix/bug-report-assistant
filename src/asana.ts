@@ -37,6 +37,11 @@ export interface BugReportTaskDraft {
   reproducibility: string;
   hasVideo?: boolean;
   videoUrl?: string;
+  buildVersion: string;
+  appVersion: string;
+  buildName: string;
+  allBuildsUrl: string;
+  buildDateTime: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -168,6 +173,32 @@ function validateVideoUrl(videoUrl: string): void {
   }
 }
 
+function buildHeaderSection(draft: BugReportTaskDraft): NoteSection {
+  const buildName = draft.buildName?.trim();
+  const buildVersion = draft.buildVersion?.trim();
+  const appVersion = draft.appVersion?.trim();
+  const allBuildsUrl = draft.allBuildsUrl?.trim();
+  const buildDateTime = draft.buildDateTime?.trim();
+  if (!buildName || !buildVersion || !appVersion || !allBuildsUrl || !buildDateTime) {
+    throw new Error(
+      "The build header is required: build name, Build Version, app version, AllBuilds link, and build date must all come from a verified AllBuilds record.",
+    );
+  }
+  const parsed = new URL(allBuildsUrl);
+  if (parsed.protocol !== "https:" || parsed.hostname !== "builds.playrix.com") {
+    throw new Error("The AllBuilds link must be an https://builds.playrix.com URL.");
+  }
+  const versionLine = `Version ${buildVersion} ${appVersion}`;
+  return {
+    text: [buildName, `${versionLine} - ${allBuildsUrl}`, buildDateTime].join("\n"),
+    html: [
+      escapeHtml(buildName),
+      `${escapeHtml(versionLine)} - <a href="${escapeHtml(allBuildsUrl)}">${escapeHtml(allBuildsUrl)}</a>`,
+      escapeHtml(buildDateTime),
+    ].join("\n"),
+  };
+}
+
 function buildBugReportSections(draft: BugReportTaskDraft): NoteSection[] {
   if (draft.steps.length === 0 || draft.steps.some((step) => !step.trim())) {
     throw new Error("At least one non-empty reproduction step is required.");
@@ -188,20 +219,21 @@ function buildBugReportSections(draft: BugReportTaskDraft): NoteSection[] {
   const steps = draft.steps
     .map((step, index) => `${index + 1}. ${step.trim()}`)
     .join("\n");
-  const sections: NoteSection[] = [
+  const sections: NoteSection[] = [buildHeaderSection(draft)];
+  sections.push(
     { text: draft.deviceDependency, html: escapeHtml(draft.deviceDependency) },
     {
       text: steps,
       html: steps
         .split("\n")
         .map((line) => escapeHtml(line))
-        .join("<br />"),
+        .join("\n"),
     },
     {
       text: `ФР: ${draft.actualResult}`,
       html: `ФР: ${escapeHtml(draft.actualResult)}`,
     },
-  ];
+  );
   if (draft.expectedResult.trim()) {
     sections.push({
       text: `ОР: ${draft.expectedResult}`,
@@ -230,7 +262,7 @@ export function buildBugReportNotes(draft: BugReportTaskDraft): string {
 export function buildBugReportHtmlNotes(draft: BugReportTaskDraft): string {
   return `<body>${buildBugReportSections(draft)
     .map((section) => section.html)
-    .join("<br /><br />")}</body>`;
+    .join("\n\n")}</body>`;
 }
 
 function containsVideoLink(htmlNotes: string | undefined, videoUrl: string): boolean {
@@ -283,8 +315,8 @@ async function createTask(
     task.name !== name ||
     task.created_by.gid !== user.gid ||
     task.assignee?.gid !== user.gid ||
-    (htmlNotes && videoUrl
-      ? !containsVideoLink(task.html_notes, videoUrl)
+    (htmlNotes
+      ? videoUrl !== undefined && !containsVideoLink(task.html_notes, videoUrl)
       : task.notes !== notes)
   ) {
     throw new Error(
@@ -327,7 +359,7 @@ export async function createBugReportTask(
   notes: string;
 }> {
   const notes = buildBugReportNotes(draft);
-  const htmlNotes = draft.videoUrl ? buildBugReportHtmlNotes(draft) : undefined;
+  const htmlNotes = buildBugReportHtmlNotes(draft);
   return createTask(
     draft.title,
     notes,

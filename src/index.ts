@@ -10,6 +10,7 @@ import {
   getCurrentAsanaUser,
 } from "./asana.js";
 import { getAsanaAccessToken } from "./credentials.js";
+import { findAllBuildsRecord } from "./allbuilds.js";
 import {
   completeGoogleDriveAuthorization,
   configureGoogleDriveClient,
@@ -356,11 +357,34 @@ server.registerTool(
 );
 
 server.registerTool(
+  "find_allbuilds_build",
+  {
+    title: "Find the Fishdom iOS Ent build in AllBuilds",
+    description:
+      "Look up the exact Fishdom iOS Enterprise record in AllBuilds (https://builds.playrix.com/allbuilds) by the main app Build Version and app version from log.txt/GameInfo.xml. Returns the build name, AllBuilds link, and build date used in the task header. Reports an error (token missing/expired, no match, several matches) instead of guessing; relay any error to the user.",
+    inputSchema: z.object({
+      buildVersion: z.string().trim().regex(/^\d+$/),
+      appVersion: z.string().trim().regex(/^\d+(\.\d+)*$/),
+    }),
+    annotations: {
+      readOnlyHint: true,
+      openWorldHint: true,
+    },
+  },
+  async ({ buildVersion, appVersion }) => {
+    const build = await findAllBuildsRecord(buildVersion, appVersion);
+    return {
+      content: [{ type: "text", text: JSON.stringify(build) }],
+    };
+  },
+);
+
+server.registerTool(
   "create_bug_report_task",
   {
     title: "Create an Asana bug-report task",
     description:
-      "Create a bug-report task in the Playrix workspace and assign it to the authenticated user so it appears in My Tasks. Require at least one reproduction step, an actual result (ФР), and reproducibility. Ask the user for any missing required information. Include an expected result (ОР) only when provided. Follow the workflow's video default unless the user says there is no video; when included, provide videoUrl for a clickable Видео link. Leave unknown fields blank and do not invent report details.",
+      "Create a bug-report task in the Playrix workspace and assign it to the authenticated user so it appears in My Tasks. Require at least one reproduction step, an actual result (ФР), and reproducibility. Ask the user for any missing required information. Include an expected result (ОР) only when provided. Follow the workflow's video default unless the user says there is no video; when included, provide videoUrl for a clickable Видео link. buildVersion (main app Build Version) and appVersion from log.txt/GameInfo.xml are required: the tool resolves the exact Fishdom iOS Ent record in AllBuilds and writes the build header (name, Version + AllBuilds link, build date). If the AllBuilds lookup fails (token missing/expired, no match, several matches), no task is created and the error must be reported to the user. Leave unknown fields blank and do not invent report details.",
     inputSchema: z.object({
       title: z.string().trim().min(1).max(500),
       deviceDependency: z
@@ -379,6 +403,8 @@ server.registerTool(
         .max(500),
       hasVideo: z.boolean(),
       videoUrl: z.string().url().max(4096).optional(),
+      buildVersion: z.string().trim().regex(/^\d+$/),
+      appVersion: z.string().trim().regex(/^\d+(\.\d+)*$/),
     }),
     annotations: {
       readOnlyHint: false,
@@ -389,8 +415,12 @@ server.registerTool(
   },
   async (draft) => {
     const { videoUrl, ...report } = draft;
+    const build = await findAllBuildsRecord(draft.buildVersion, draft.appVersion);
     const task = await createBugReportTask({
       ...report,
+      buildName: build.name,
+      allBuildsUrl: build.url,
+      buildDateTime: build.buildDateTime,
       ...(videoUrl === undefined ? {} : { videoUrl }),
     });
     return {
