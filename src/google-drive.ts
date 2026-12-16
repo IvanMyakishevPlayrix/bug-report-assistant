@@ -110,13 +110,10 @@ function getDriveDestination(): GoogleDriveDestination {
   if (
     folderPath.length > 2048 ||
     /[\r\n\\\0]/.test(folderPath) ||
-    pathParts.length < 3 ||
-    pathParts[0] !== "VideoAddQA" ||
-    pathParts[1] !== "Fishdom" ||
     pathParts.some((part) => !part.trim() || part === "." || part === "..")
   ) {
     throw new Error(
-      "Google Drive folder path must be `VideoAddQA/Fishdom/<your folder>`. Run `npm run setup` to correct it.",
+      "Google Drive folder path is invalid. Run `npm run setup` to correct it.",
     );
   }
   return { folderId, folderPath: pathParts };
@@ -869,11 +866,106 @@ async function getUniqueDriveFileName(
   throw new Error(`Could not find a unique Drive filename for "${name}".`);
 }
 
+const playrixDomain = "playrix.com";
+
+interface DrivePermission {
+  id: string;
+  type: string;
+  role: string;
+  domain?: string;
+}
+
+const readerRoles = new Set(["reader", "commenter", "writer", "fileOrganizer", "organizer", "owner"]);
+
+async function listDrivePermissions(fileId: string): Promise<DrivePermission[]> {
+  const url = new URL(`${googleApiRoot}/files/${encodeURIComponent(fileId)}/permissions`);
+  url.searchParams.set("fields", "permissions(id,type,role,domain)");
+  url.searchParams.set("supportsAllDrives", "true");
+  const payload = await driveApiJson(url.toString(), {}, "Google Drive permission lookup");
+  if (!Array.isArray(payload.permissions)) {
+    throw new Error("Google Drive returned no permission list.");
+  }
+  return payload.permissions.filter(
+    (permission): permission is DrivePermission =>
+      isRecord(permission) &&
+      typeof permission.id === "string" &&
+      typeof permission.type === "string" &&
+      typeof permission.role === "string",
+  );
+}
+
+function hasPlayrixDomainAccess(permissions: DrivePermission[]): boolean {
+  return permissions.some(
+    (permission) =>
+      permission.type === "domain" &&
+      permission.domain === playrixDomain &&
+      readerRoles.has(permission.role),
+  );
+}
+
+/**
+ * Grant "anyone at playrix.com with the link can view" on one file, per the
+ * team's video-sharing regulation. Never grants public (anyone) access.
+ */
+export async function shareDriveFileWithPlayrix(fileId: string): Promise<{
+  id: string;
+  name: string;
+  webViewLink: string;
+  playrixAccess: "already-granted" | "granted";
+}> {
+  if (!/^[A-Za-z0-9_-]{10,256}$/.test(fileId)) {
+    throw new Error("Invalid Google Drive file ID.");
+  }
+  const file = await getDriveFile(fileId);
+  if (file.trashed || !file.mimeType.startsWith("video/")) {
+    throw new Error(`Drive file ${fileId} is not an active video; sharing was not changed.`);
+  }
+  if (!file.webViewLink) {
+    throw new Error(`Drive did not return a webViewLink for file ${fileId}.`);
+  }
+  if (hasPlayrixDomainAccess(await listDrivePermissions(fileId))) {
+    return { id: file.id, name: file.name, webViewLink: file.webViewLink, playrixAccess: "already-granted" };
+  }
+
+  const url = new URL(`${googleApiRoot}/files/${encodeURIComponent(fileId)}/permissions`);
+  url.searchParams.set("supportsAllDrives", "true");
+  url.searchParams.set("sendNotificationEmail", "false");
+  try {
+    await driveApiJson(
+      url.toString(),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "domain",
+          domain: playrixDomain,
+          role: "reader",
+          allowFileDiscovery: false,
+        }),
+      },
+      "Granting Playrix domain access",
+    );
+  } catch (error) {
+    throw new Error(
+      `Could not give everyone at ${playrixDomain} view access to ${file.name}: ${
+        error instanceof Error ? error.message : "unknown error"
+      }. The file is uploaded but its sharing is unchanged.`,
+    );
+  }
+  if (!hasPlayrixDomainAccess(await listDrivePermissions(fileId))) {
+    throw new Error(
+      `Drive accepted the request, but ${file.name} still does not show view access for ${playrixDomain}.`,
+    );
+  }
+  return { id: file.id, name: file.name, webViewLink: file.webViewLink, playrixAccess: "granted" };
+}
+
 export async function uploadVideoAndGetLink(localPath: string): Promise<{
   id: string;
   name: string;
   sizeBytes: number;
   webViewLink: string;
+  playrixAccess: "already-granted" | "granted";
 }> {
   const video = await getStagedVideo(localPath);
   const destination = getDriveDestination();
@@ -902,10 +994,12 @@ export async function uploadVideoAndGetLink(localPath: string): Promise<{
     );
   }
 
+  const shared = await shareDriveFileWithPlayrix(uploaded.id);
   return {
     id: uploaded.id,
     name: uploaded.name,
     sizeBytes,
     webViewLink: uploaded.webViewLink,
+    playrixAccess: shared.playrixAccess,
   };
 }

@@ -15,6 +15,7 @@ import {
   completeGoogleDriveAuthorization,
   configureGoogleDriveClient,
   getGoogleDriveConfiguration,
+  shareDriveFileWithPlayrix,
   startGoogleDriveAuthorization,
   uploadVideoAndGetLink,
   verifyGoogleDriveConnection,
@@ -309,11 +310,35 @@ server.registerTool(
 );
 
 server.registerTool(
+  "share_video_with_playrix",
+  {
+    title: "Share a Drive video with everyone at Playrix",
+    description:
+      "Per the team's regulation, give everyone at playrix.com view access (anyone at Playrix with the link; never public, no notification emails) to one uploaded video by its Drive file ID, then verify the permission. Call it for every video uploaded through Drive for Desktop. Report any error to the user; do not claim the video is shared if this fails.",
+    inputSchema: z.object({
+      fileId: z.string().regex(/^[A-Za-z0-9_-]{10,256}$/),
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+  },
+  async ({ fileId }) => {
+    const result = await shareDriveFileWithPlayrix(fileId);
+    return {
+      content: [{ type: "text", text: JSON.stringify(result) }],
+    };
+  },
+);
+
+server.registerTool(
   "upload_video_and_get_link",
   {
     title: "Upload video through the Drive API fallback",
     description:
-      "Fallback only when Google Drive for Desktop sync and the normal Drive web interface cannot complete the upload. Verify the user's configured company folder, avoid overwriting an existing filename, resumably upload one video from private report staging, and return its webViewLink. Do not inspect or change per-file permissions; rely on the folder's existing company access.",
+      "Fallback only when Google Drive for Desktop sync cannot complete the upload. Verify the user's configured folder, avoid overwriting an existing filename, resumably upload one video from private report staging, give everyone at playrix.com view access (link only, never public), and return its webViewLink.",
     inputSchema: z.object({
       localPath: z.string().min(1).max(4096),
     }),

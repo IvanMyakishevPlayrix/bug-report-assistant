@@ -198,6 +198,7 @@ test("stdio MCP server starts and advertises its workflow tools", async () => {
       "start_google_drive_authorization",
       "complete_google_drive_authorization",
       "verify_google_drive_connection",
+      "share_video_with_playrix",
       "upload_video_and_get_link",
       "create_video_test_task",
       "find_allbuilds_build",

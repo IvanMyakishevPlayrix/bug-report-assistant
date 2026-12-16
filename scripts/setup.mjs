@@ -109,12 +109,9 @@ function validateDriveFolderPath(value) {
   if (
     path.length > 2048 ||
     /[\r\n\\\0]/.test(path) ||
-    parts.length < 3 ||
-    parts[0] !== "VideoAddQA" ||
-    parts[1] !== "Fishdom" ||
     parts.some((part) => !part.trim() || part === "." || part === "..")
   ) {
-    throw new Error("Use the full path `VideoAddQA/Fishdom/<your folder>`.");
+    throw new Error("Use the full folder path, e.g. `My Drive/<your folder>` or `VideoAddQA/Fishdom/<your folder>`.");
   }
   return path;
 }
@@ -196,7 +193,7 @@ async function main() {
     parseDriveFolderId,
   );
   const folderPath = await askUntilValid(
-    "Full folder path (VideoAddQA/Fishdom/<your folder>): ",
+    "Full folder path (e.g. My Drive/<your folder>): ",
     validateDriveFolderPath,
   );
 
@@ -230,7 +227,7 @@ async function main() {
   process.stdout.write(
     "\nConfiguration saved to .env.local with owner-only permissions.\n" +
       `Drive destination: ${folderPath}\n` +
-      "Confirm that this folder already inherits the company's reader access; setup does not change sharing.\n" +
+      "Each uploaded video is shared with everyone at playrix.com (view, link only) through the Drive API.\n" +
       "Next: run `npm test`, then `npm run check:asana`, and start Claude Code in this folder.\n" +
       (configureDriveApi
         ? "After starting the server, complete the optional Drive OAuth flow with its start/complete authorization tools.\n"
