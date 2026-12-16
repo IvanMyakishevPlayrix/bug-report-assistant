@@ -6,8 +6,6 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const driveScope = "https://www.googleapis.com/auth/drive";
-const driveFolderId = "1J0_ohBRIn_QIG2HmRnhorHzW9dPM0Ajm";
-const expectedFolderPath = ["VideoAddQA", "Fishdom", "FD Иван Мякишев"];
 const stagingRoot = join(
   homedir(),
   "Library",
@@ -20,6 +18,11 @@ const googleApiRoot = "https://www.googleapis.com/drive/v3";
 const tokenEndpoint = "https://oauth2.googleapis.com/token";
 const chunkSize = 8 * 1024 * 1024;
 const oauthTimeoutMs = 10 * 60 * 1000;
+
+interface GoogleDriveDestination {
+  folderId: string;
+  folderPath: string[];
+}
 
 interface OAuthCallback {
   code?: string;
@@ -88,6 +91,53 @@ function getClientId(): string {
     );
   }
   return clientId;
+}
+
+function getDriveDestination(): GoogleDriveDestination {
+  const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID;
+  const folderPath = process.env.GOOGLE_DRIVE_FOLDER_PATH;
+  if (!folderId || !/^[A-Za-z0-9_-]{10,256}$/.test(folderId)) {
+    throw new Error(
+      "Google Drive folder ID is not configured. Run `npm run setup` and enter your personal company folder.",
+    );
+  }
+  if (!folderPath) {
+    throw new Error(
+      "Google Drive folder path is not configured. Run `npm run setup` and enter your personal company folder path.",
+    );
+  }
+  const pathParts = folderPath.split("/");
+  if (
+    folderPath.length > 2048 ||
+    /[\r\n\\\0]/.test(folderPath) ||
+    pathParts.length < 3 ||
+    pathParts[0] !== "VideoAddQA" ||
+    pathParts[1] !== "Fishdom" ||
+    pathParts.some((part) => !part.trim() || part === "." || part === "..")
+  ) {
+    throw new Error(
+      "Google Drive folder path must be `VideoAddQA/Fishdom/<your folder>`. Run `npm run setup` to correct it.",
+    );
+  }
+  return { folderId, folderPath: pathParts };
+}
+
+export function getGoogleDriveConfiguration(): {
+  folderId: string;
+  folderPath: string;
+  folderUrl: string;
+  localDriveApiFallbackConfigured: boolean;
+} {
+  const destination = getDriveDestination();
+  return {
+    folderId: destination.folderId,
+    folderPath: destination.folderPath.join("/"),
+    folderUrl: `https://drive.google.com/drive/folders/${destination.folderId}`,
+    localDriveApiFallbackConfigured: Boolean(
+      process.env.GOOGLE_OAUTH_CLIENT_ID &&
+        process.env.GOOGLE_DRIVE_REFRESH_TOKEN,
+    ),
+  };
 }
 
 async function saveLocalEnv(
@@ -493,8 +543,10 @@ async function getDriveFile(fileId: string): Promise<DriveFile> {
   );
 }
 
-async function getTargetFolder(): Promise<DriveFile> {
-  let current = await getDriveFile(driveFolderId);
+async function getTargetFolder(
+  destination: GoogleDriveDestination,
+): Promise<DriveFile> {
+  let current = await getDriveFile(destination.folderId);
   if (
     current.mimeType !== "application/vnd.google-apps.folder" ||
     current.trashed
@@ -515,16 +567,16 @@ async function getTargetFolder(): Promise<DriveFile> {
   }
 
   names.reverse();
-  const verifiedPath = names.slice(-expectedFolderPath.length);
+  const verifiedPath = names.slice(-destination.folderPath.length);
   if (
-    verifiedPath.length !== expectedFolderPath.length ||
-    verifiedPath.some((name, index) => name !== expectedFolderPath[index])
+    verifiedPath.length !== destination.folderPath.length ||
+    verifiedPath.some((name, index) => name !== destination.folderPath[index])
   ) {
     throw new Error(
-      `The Drive folder ID does not resolve to ${expectedFolderPath.join("/")}. No file was uploaded.`,
+      `The Drive folder ID does not resolve to ${destination.folderPath.join("/")}. No file was uploaded.`,
     );
   }
-  return await getDriveFile(driveFolderId);
+  return await getDriveFile(destination.folderId);
 }
 
 export async function verifyGoogleDriveConnection(): Promise<{
@@ -656,7 +708,7 @@ async function uploadResumable(video: {
   name: string;
   size: number;
   mimeType: string;
-}): Promise<string> {
+}, folderId: string): Promise<string> {
   const startUrl = new URL("https://www.googleapis.com/upload/drive/v3/files");
   startUrl.searchParams.set("uploadType", "resumable");
   startUrl.searchParams.set("supportsAllDrives", "true");
@@ -671,7 +723,7 @@ async function uploadResumable(video: {
     body: JSON.stringify({
       name: video.name,
       mimeType: video.mimeType,
-      parents: [driveFolderId],
+      parents: [folderId],
     }),
   });
   if (!startResponse.ok) {
@@ -766,114 +818,76 @@ async function uploadResumable(video: {
   return completed.id;
 }
 
-async function createPublicPermission(fileId: string): Promise<void> {
-  const url = new URL(
-    `${googleApiRoot}/files/${encodeURIComponent(fileId)}/permissions`,
+async function fileExistsInTargetFolder(
+  name: string,
+  folderId: string,
+): Promise<boolean> {
+  const escapedName = name
+    .replaceAll("\\", "\\\\")
+    .replaceAll("'", "\\'");
+  const url = new URL(`${googleApiRoot}/files`);
+  url.searchParams.set(
+    "q",
+    `'${folderId}' in parents and name = '${escapedName}' and trashed = false`,
   );
+  url.searchParams.set("pageSize", "1");
+  url.searchParams.set("fields", "files(id)");
   url.searchParams.set("supportsAllDrives", "true");
-  url.searchParams.set("fields", "id,type,role,allowFileDiscovery");
-
-  let created: Record<string, unknown>;
-  try {
-    created = await driveApiJson(
-      url.toString(),
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type: "anyone",
-          role: "reader",
-          allowFileDiscovery: false,
-        }),
-      },
-      "Creating public Google Drive permission",
-    );
-  } catch (error) {
-    if (error instanceof GoogleApiError && error.status === 403) {
-      const workspaceBlocked =
-        error.reasons.some((reason) =>
-          /domainPolicy|sharingOutsideDomain|orgPolicy/i.test(reason),
-        ) ||
-        /administrator|admin policy|domain policy|outside (of )?your organization|sharing.*restricted/i.test(
-          error.message,
-        );
-      if (workspaceBlocked) {
-        throw new Error(
-          `Video uploaded (file ID ${fileId}), but Google Workspace administrator policy blocked public link sharing. The file remains in Drive without the requested public permission; no policy bypass was attempted. ${error.message}`,
-          { cause: error },
-        );
-      }
-      throw new Error(
-        `Video uploaded (file ID ${fileId}), but Google Drive denied the permission request (HTTP 403). Public access was not confirmed and no workaround was attempted. ${error.message}`,
-        { cause: error },
-      );
-    }
-    throw error;
-  }
-
-  if (
-    typeof created.id !== "string" ||
-    created.type !== "anyone" ||
-    created.role !== "reader"
-  ) {
-    throw new Error(
-      `Video uploaded (file ID ${fileId}), but Google Drive did not create the requested anyone-reader permission.`,
-    );
-  }
-
-  const verifyUrl = new URL(
-    `${googleApiRoot}/files/${encodeURIComponent(fileId)}/permissions/${encodeURIComponent(created.id)}`,
-  );
-  verifyUrl.searchParams.set("supportsAllDrives", "true");
-  verifyUrl.searchParams.set("fields", "id,type,role,allowFileDiscovery");
-  const permission = await driveApiJson(
-    verifyUrl.toString(),
+  url.searchParams.set("includeItemsFromAllDrives", "true");
+  const payload = await driveApiJson(
+    url.toString(),
     {},
-    "Verifying public Google Drive permission",
+    "Checking for a duplicate Google Drive filename",
   );
-  if (permission.type !== "anyone" || permission.role !== "reader") {
-    throw new Error(
-      `Video uploaded (file ID ${fileId}), but the permission did not verify as anyone-reader.`,
-    );
+  if (!Array.isArray(payload.files)) {
+    throw new Error("Google Drive returned an invalid file-list response.");
   }
+  if (payload.files.length === 0) {
+    return false;
+  }
+  if (!isRecord(payload.files[0]) || typeof payload.files[0].id !== "string") {
+    throw new Error("Google Drive returned invalid file-list metadata.");
+  }
+  return true;
 }
 
-async function verifyPublicLinkWithoutAuth(link: string): Promise<void> {
-  const response = await fetch(link, {
-    redirect: "follow",
-    headers: { Range: "bytes=0-0" },
-    signal: AbortSignal.timeout(30_000),
-  });
-  const finalUrl = new URL(response.url);
-  await response.body?.cancel();
-
-  if (
-    !response.ok ||
-    finalUrl.hostname === "accounts.google.com" ||
-    /ServiceLogin|signin/i.test(finalUrl.pathname)
-  ) {
-    throw new Error(
-      `Google Drive granted the anyone-reader permission, but the webViewLink was not accessible without authentication (HTTP ${response.status}).`,
-    );
+async function getUniqueDriveFileName(
+  name: string,
+  folderId: string,
+): Promise<string> {
+  if (!(await fileExistsInTargetFolder(name, folderId))) {
+    return name;
   }
+  const extension = extname(name);
+  const stem = name.slice(0, -extension.length);
+  for (let suffix = 1; suffix <= 100; suffix++) {
+    const candidate = `${stem}_${suffix}${extension}`;
+    if (!(await fileExistsInTargetFolder(candidate, folderId))) {
+      return candidate;
+    }
+  }
+  throw new Error(`Could not find a unique Drive filename for "${name}".`);
 }
 
-export async function uploadVideoAndGetPublicLink(localPath: string): Promise<{
+export async function uploadVideoAndGetLink(localPath: string): Promise<{
   id: string;
   name: string;
   sizeBytes: number;
   webViewLink: string;
-  permission: "anyone-reader";
-  unauthenticatedAccessVerified: true;
 }> {
   const video = await getStagedVideo(localPath);
-  await getTargetFolder();
-  const fileId = await uploadResumable(video);
+  const destination = getDriveDestination();
+  await getTargetFolder(destination);
+  const name = await getUniqueDriveFileName(video.name, destination.folderId);
+  const fileId = await uploadResumable(
+    { ...video, name },
+    destination.folderId,
+  );
   const uploaded = await getDriveFile(fileId);
   const sizeBytes = Number(uploaded.size);
   if (
-    uploaded.name !== video.name ||
-    !uploaded.parents?.includes(driveFolderId) ||
+    uploaded.name !== name ||
+    !uploaded.parents?.includes(destination.folderId) ||
     !Number.isSafeInteger(sizeBytes) ||
     sizeBytes !== video.size
   ) {
@@ -882,21 +896,16 @@ export async function uploadVideoAndGetPublicLink(localPath: string): Promise<{
     );
   }
 
-  await createPublicPermission(fileId);
-  const verifiedFile = await getDriveFile(fileId);
-  if (!verifiedFile.webViewLink) {
+  if (!uploaded.webViewLink) {
     throw new Error(
-      `Video permission was created (file ID ${fileId}), but Drive did not return webViewLink.`,
+      `Video was uploaded (file ID ${fileId}), but Drive did not return webViewLink.`,
     );
   }
-  await verifyPublicLinkWithoutAuth(verifiedFile.webViewLink);
 
   return {
-    id: verifiedFile.id,
-    name: verifiedFile.name,
+    id: uploaded.id,
+    name: uploaded.name,
     sizeBytes,
-    webViewLink: verifiedFile.webViewLink,
-    permission: "anyone-reader",
-    unauthenticatedAccessVerified: true,
+    webViewLink: uploaded.webViewLink,
   };
 }

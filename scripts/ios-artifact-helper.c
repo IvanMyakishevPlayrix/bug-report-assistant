@@ -323,7 +323,9 @@ typedef struct {
     int64_t modified_at;
     uint64_t size;
     int found;
-} latest_video_t;
+} latest_media_t;
+
+typedef int (*media_file_check_t)(const char *name);
 
 static const char *get_afc_attribute(char **attributes, const char *key)
 {
@@ -364,8 +366,27 @@ static int is_video_file(const char *name)
            strcasecmp(extension, ".m4v") == 0;
 }
 
-static int scan_video_directory(afc_client_t afc, const char *directory,
-                               unsigned int depth, latest_video_t *latest)
+static int is_photo_file(const char *name)
+{
+    const char *extension = strrchr(name, '.');
+    if (!extension) {
+        return 0;
+    }
+
+    return strcasecmp(extension, ".jpg") == 0 ||
+           strcasecmp(extension, ".jpeg") == 0 ||
+           strcasecmp(extension, ".heic") == 0 ||
+           strcasecmp(extension, ".heif") == 0 ||
+           strcasecmp(extension, ".png") == 0 ||
+           strcasecmp(extension, ".tif") == 0 ||
+           strcasecmp(extension, ".tiff") == 0 ||
+           strcasecmp(extension, ".dng") == 0;
+}
+
+static int scan_media_directory(afc_client_t afc, const char *directory,
+                                unsigned int depth, latest_media_t *latest,
+                                media_file_check_t is_media_file,
+                                const char *media_label)
 {
     if (depth > 8) {
         fprintf(stderr, "Media directory nesting is too deep\n");
@@ -405,20 +426,22 @@ static int scan_video_directory(afc_client_t afc, const char *directory,
 
         const char *kind = get_afc_attribute(attributes, "st_ifmt");
         if (kind && strcmp(kind, "S_IFDIR") == 0) {
-            result = scan_video_directory(afc, path, depth + 1, latest);
-        } else if (is_video_file(*entry)) {
+            result = scan_media_directory(afc, path, depth + 1, latest,
+                                          is_media_file, media_label);
+        } else if (is_media_file(*entry)) {
             int64_t modified_at = 0;
             int64_t size = 0;
             const char *mtime_text = get_afc_attribute(attributes, "st_mtime");
             const char *size_text = get_afc_attribute(attributes, "st_size");
             if (parse_afc_number(mtime_text, &modified_at) != 0 ||
                 parse_afc_number(size_text, &size) != 0) {
-                fprintf(stderr, "Video metadata is incomplete; cannot choose the newest recording\n");
+                fprintf(stderr, "%s metadata is incomplete; cannot choose the newest file\n",
+                        media_label);
                 result = 1;
             } else if (!latest->found || modified_at > latest->modified_at) {
                 if (snprintf(latest->path, sizeof(latest->path), "%s", path) >=
                     (int)sizeof(latest->path)) {
-                    fprintf(stderr, "iOS video path is too long\n");
+                    fprintf(stderr, "iOS %s path is too long\n", media_label);
                     result = 1;
                 } else {
                     latest->modified_at = modified_at;
@@ -438,11 +461,13 @@ static int scan_video_directory(afc_client_t afc, const char *directory,
     return result;
 }
 
-static int find_latest_video(const char *udid)
+static int find_latest_media(const char *udid, media_file_check_t is_media_file,
+                             const char *media_label,
+                             const char *empty_result_message)
 {
     idevice_t device = NULL;
     afc_client_t afc = NULL;
-    latest_video_t latest = {0};
+    latest_media_t latest = {0};
     int result = 1;
 
     idevice_error_t device_error = idevice_new(&device, udid);
@@ -461,11 +486,12 @@ static int find_latest_video(const char *udid)
         goto cleanup;
     }
 
-    if (scan_video_directory(afc, "/DCIM", 0, &latest) != 0) {
+    if (scan_media_directory(afc, "/DCIM", 0, &latest, is_media_file,
+                              media_label) != 0) {
         goto cleanup;
     }
     if (!latest.found) {
-        fprintf(stderr, "No supported video files were found in /DCIM\n");
+        fprintf(stderr, "%s\n", empty_result_message);
         goto cleanup;
     }
 
@@ -490,13 +516,30 @@ cleanup:
     return result;
 }
 
-static int copy_media_video(const char *udid, const char *remote_path,
-                            const char *local_path)
+static int find_latest_video(const char *udid)
 {
+    return find_latest_media(udid, is_video_file, "video",
+                             "No supported video files were found in /DCIM");
+}
+
+static int find_latest_photo(const char *udid)
+{
+    return find_latest_media(udid, is_photo_file, "photo",
+                             "No supported photo files were found in /DCIM");
+}
+
+static int copy_media_file(const char *udid, const char *remote_path,
+                           const char *local_path,
+                           media_file_check_t is_media_file,
+                           const char *media_label)
+{
+    const char *filename = strrchr(remote_path, '/');
     if (strncmp(remote_path, "/DCIM/", 6) != 0 ||
         strstr(remote_path, "/../") || strstr(remote_path, "/./") ||
-        strchr(remote_path, '\n') || strchr(remote_path, '\r')) {
-        fprintf(stderr, "Video path must refer to a file under /DCIM\n");
+        strchr(remote_path, '\n') || strchr(remote_path, '\r') ||
+        !filename || !is_media_file(filename + 1)) {
+        fprintf(stderr, "%s path must refer to a supported file under /DCIM\n",
+                media_label);
         return 1;
     }
 
@@ -532,6 +575,20 @@ cleanup:
     return result;
 }
 
+static int copy_media_video(const char *udid, const char *remote_path,
+                            const char *local_path)
+{
+    return copy_media_file(udid, remote_path, local_path, is_video_file,
+                           "Video");
+}
+
+static int copy_media_photo(const char *udid, const char *remote_path,
+                            const char *local_path)
+{
+    return copy_media_file(udid, remote_path, local_path, is_photo_file,
+                           "Photo");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "list") == 0) {
@@ -543,14 +600,22 @@ int main(int argc, char **argv)
     if (argc == 3 && strcmp(argv[1], "latest-video") == 0) {
         return find_latest_video(argv[2]);
     }
+    if (argc == 3 && strcmp(argv[1], "latest-photo") == 0) {
+        return find_latest_photo(argv[2]);
+    }
     if (argc == 5 && strcmp(argv[1], "copy-video") == 0) {
         return copy_media_video(argv[2], argv[3], argv[4]);
+    }
+    if (argc == 5 && strcmp(argv[1], "copy-photo") == 0) {
+        return copy_media_photo(argv[2], argv[3], argv[4]);
     }
 
     fprintf(stderr,
             "Usage: ios-artifact-helper list <device-udid>\n"
             "       ios-artifact-helper copy <device-udid> <bundle-id> <destination>\n"
             "       ios-artifact-helper latest-video <device-udid>\n"
-            "       ios-artifact-helper copy-video <device-udid> <remote-path> <destination>\n");
+            "       ios-artifact-helper copy-video <device-udid> <remote-path> <destination>\n"
+            "       ios-artifact-helper latest-photo <device-udid>\n"
+            "       ios-artifact-helper copy-photo <device-udid> <remote-path> <destination>\n");
     return 2;
 }

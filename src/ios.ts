@@ -10,11 +10,14 @@ export interface CopiedIosFile {
   sizeBytes: number;
 }
 
-export interface LatestIosVideo {
+export interface LatestIosMedia {
   remotePath: string;
   modifiedAt: string;
   sizeBytes: number;
 }
+
+export type LatestIosVideo = LatestIosMedia;
+export type LatestIosPhoto = LatestIosMedia;
 
 const helperPath = fileURLToPath(
   new URL("../build/ios-artifact-helper", import.meta.url),
@@ -135,11 +138,14 @@ export async function copyIosBugFiles(
   }
 }
 
-function readLatestIosVideo(device: string): LatestIosVideo {
-  const output = runHelper(["latest-video", device]);
+export function parseLatestIosMediaMetadata(
+  output: string,
+  kind: "video" | "photo",
+  now = Date.now(),
+): LatestIosMedia {
   const [remotePath, modifiedAtText, sizeText, ...extra] = output.split("\t");
   if (!remotePath || !modifiedAtText || !sizeText || extra.length > 0) {
-    throw new Error("The iOS helper returned invalid video metadata.");
+    throw new Error(`The iOS helper returned invalid ${kind} metadata.`);
   }
 
   const modifiedAtSeconds = Number(modifiedAtText);
@@ -152,39 +158,63 @@ function readLatestIosVideo(device: string): LatestIosVideo {
     sizeBytes < 0 ||
     Number.isNaN(modifiedAt.getTime())
   ) {
-    throw new Error("The iOS helper returned invalid video metadata.");
+    throw new Error(`The iOS helper returned invalid ${kind} metadata.`);
+  }
+  if (kind === "video" && modifiedAt.getTime() > now) {
+    throw new Error(
+      `The newest iOS video has a future timestamp (${modifiedAt.toISOString()}); check the device clock or file metadata before downloading.`,
+    );
   }
 
   return { remotePath, modifiedAt: modifiedAt.toISOString(), sizeBytes };
 }
 
-export function findLatestIosVideo(): LatestIosVideo {
-  return readLatestIosVideo(getSingleConnectedDevice());
+function readLatestIosMedia(
+  device: string,
+  kind: "video" | "photo",
+): LatestIosMedia {
+  return parseLatestIosMediaMetadata(
+    runHelper([`latest-${kind}`, device]),
+    kind,
+  );
 }
 
-export async function downloadLatestIosVideo(
-  expectedVideo: LatestIosVideo,
+export function findLatestIosVideo(): LatestIosVideo {
+  return readLatestIosMedia(getSingleConnectedDevice(), "video");
+}
+
+export function findLatestIosPhoto(): LatestIosPhoto {
+  return readLatestIosMedia(getSingleConnectedDevice(), "photo");
+}
+
+async function downloadLatestIosMedia(
+  expectedMedia: LatestIosMedia,
+  kind: "video" | "photo",
 ): Promise<CopiedIosFile> {
   const device = getSingleConnectedDevice();
-  const currentVideo = readLatestIosVideo(device);
+  const currentMedia = readLatestIosMedia(device, kind);
   if (
-    currentVideo.remotePath !== expectedVideo.remotePath ||
-    currentVideo.modifiedAt !== expectedVideo.modifiedAt ||
-    currentVideo.sizeBytes !== expectedVideo.sizeBytes
+    currentMedia.remotePath !== expectedMedia.remotePath ||
+    currentMedia.modifiedAt !== expectedMedia.modifiedAt ||
+    currentMedia.sizeBytes !== expectedMedia.sizeBytes
   ) {
     throw new Error(
-      "The newest iOS video changed since it was shown. Find and confirm the latest video again.",
+      `The newest iOS ${kind} changed since it was shown. Find and confirm the latest ${kind} again.`,
     );
   }
 
-  const pathParts = expectedVideo.remotePath.split("/");
-  const filename = basename(expectedVideo.remotePath);
+  const pathParts = expectedMedia.remotePath.split("/");
+  const filename = basename(expectedMedia.remotePath);
+  const supportedExtension =
+    kind === "video"
+      ? /\.(mov|mp4|m4v)$/i.test(filename)
+      : /\.(jpg|jpeg|heic|heif|png|tif|tiff|dng)$/i.test(filename);
   if (
-    !expectedVideo.remotePath.startsWith("/DCIM/") ||
+    !expectedMedia.remotePath.startsWith("/DCIM/") ||
     pathParts.some((part) => part === "." || part === "..") ||
-    !/\.(mov|mp4|m4v)$/i.test(filename)
+    !supportedExtension
   ) {
-    throw new Error("The selected video path is not a supported file under /DCIM.");
+    throw new Error(`The selected ${kind} path is not a supported file under /DCIM.`);
   }
 
   const root = join(
@@ -197,19 +227,33 @@ export async function downloadLatestIosVideo(
   await mkdir(root, { recursive: true, mode: 0o700 });
   await chmod(root, 0o700);
 
-  const destination = await mkdtemp(join(root, "video-report-"));
+  const destination = await mkdtemp(join(root, `${kind}-report-`));
   await chmod(destination, 0o700);
   const localPath = join(destination, filename);
 
   try {
-    runHelper(["copy-video", device, expectedVideo.remotePath, localPath]);
+    runHelper([`copy-${kind}`, device, expectedMedia.remotePath, localPath]);
     const info = await stat(localPath);
-    if (!info.isFile() || info.size !== expectedVideo.sizeBytes) {
-      throw new Error("The downloaded video does not match the confirmed metadata.");
+    if (!info.isFile() || info.size !== expectedMedia.sizeBytes) {
+      throw new Error(
+        `The downloaded ${kind} does not match the confirmed metadata.`,
+      );
     }
     return { path: localPath, sizeBytes: info.size };
   } catch (error) {
     await rm(destination, { recursive: true, force: true });
     throw error;
   }
+}
+
+export async function downloadLatestIosVideo(
+  expectedVideo: LatestIosVideo,
+): Promise<CopiedIosFile> {
+  return downloadLatestIosMedia(expectedVideo, "video");
+}
+
+export async function downloadLatestIosPhoto(
+  expectedPhoto: LatestIosPhoto,
+): Promise<CopiedIosFile> {
+  return downloadLatestIosMedia(expectedPhoto, "photo");
 }

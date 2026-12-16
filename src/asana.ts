@@ -4,7 +4,6 @@ import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { getAsanaAccessToken } from "./credentials.js";
 
 const workspaceId = "656176460444";
-const myTasksProjectId = "1204698004253123";
 const stagingRoot = resolve(
   homedir(),
   "Library",
@@ -22,10 +21,22 @@ interface AsanaTask {
   gid: string;
   name: string;
   notes: string;
+  html_notes?: string;
   permalink_url?: string;
   created_by: { gid: string };
   assignee: { gid: string } | null;
   projects: Array<{ gid: string }>;
+}
+
+export interface BugReportTaskDraft {
+  title: string;
+  deviceDependency: string;
+  steps: string[];
+  actualResult: string;
+  expectedResult: string;
+  reproducibility: string;
+  hasVideo?: boolean;
+  videoUrl?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -94,6 +105,7 @@ function parseTask(value: unknown): AsanaTask {
     typeof value.gid !== "string" ||
     typeof value.name !== "string" ||
     typeof value.notes !== "string" ||
+    (value.html_notes !== undefined && typeof value.html_notes !== "string") ||
     !isRecord(value.created_by) ||
     typeof value.created_by.gid !== "string" ||
     !(
@@ -123,18 +135,30 @@ function parseTask(value: unknown): AsanaTask {
         : null,
     projects,
   };
+  if (typeof value.html_notes === "string") {
+    task.html_notes = value.html_notes;
+  }
   if (typeof value.permalink_url === "string") {
     task.permalink_url = value.permalink_url;
   }
   return task;
 }
 
-export async function createVideoTestTask(videoUrl: string): Promise<{
-  gid: string;
-  name: string;
-  permalinkUrl: string;
-  notes: string;
-}> {
+interface NoteSection {
+  text: string;
+  html: string;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function validateVideoUrl(videoUrl: string): void {
   const parsedUrl = new URL(videoUrl);
   if (
     parsedUrl.protocol !== "https:" ||
@@ -142,43 +166,129 @@ export async function createVideoTestTask(videoUrl: string): Promise<{
   ) {
     throw new Error("The video task link must be a Google Drive HTTPS link.");
   }
+}
 
+function buildBugReportSections(draft: BugReportTaskDraft): NoteSection[] {
+  if (draft.steps.length === 0 || draft.steps.some((step) => !step.trim())) {
+    throw new Error("At least one non-empty reproduction step is required.");
+  }
+  if (!draft.actualResult.trim()) {
+    throw new Error("The actual result (ФР) is required.");
+  }
+  if (!draft.reproducibility.trim()) {
+    throw new Error("The reproducibility result is required.");
+  }
+  if (draft.hasVideo && !draft.videoUrl) {
+    throw new Error("A Google Drive video URL is required when hasVideo is true.");
+  }
+  if (draft.videoUrl) {
+    validateVideoUrl(draft.videoUrl);
+  }
+
+  const steps = draft.steps
+    .map((step, index) => `${index + 1}. ${step.trim()}`)
+    .join("\n");
+  const sections: NoteSection[] = [
+    { text: draft.deviceDependency, html: escapeHtml(draft.deviceDependency) },
+    {
+      text: steps,
+      html: steps
+        .split("\n")
+        .map((line) => escapeHtml(line))
+        .join("<br />"),
+    },
+    {
+      text: `ФР: ${draft.actualResult}`,
+      html: `ФР: ${escapeHtml(draft.actualResult)}`,
+    },
+  ];
+  if (draft.expectedResult.trim()) {
+    sections.push({
+      text: `ОР: ${draft.expectedResult}`,
+      html: `ОР: ${escapeHtml(draft.expectedResult)}`,
+    });
+  }
+  if (draft.videoUrl) {
+    sections.push({
+      text: `Видео: ${draft.videoUrl}`,
+      html: `<a href="${escapeHtml(draft.videoUrl)}">Видео</a>`,
+    });
+  }
+  sections.push({
+    text: draft.reproducibility,
+    html: escapeHtml(draft.reproducibility),
+  });
+  return sections;
+}
+
+export function buildBugReportNotes(draft: BugReportTaskDraft): string {
+  return buildBugReportSections(draft)
+    .map((section) => section.text)
+    .join("\n\n");
+}
+
+export function buildBugReportHtmlNotes(draft: BugReportTaskDraft): string {
+  return `<body>${buildBugReportSections(draft)
+    .map((section) => section.html)
+    .join("<br /><br />")}</body>`;
+}
+
+function containsVideoLink(htmlNotes: string | undefined, videoUrl: string): boolean {
+  return Boolean(
+    htmlNotes &&
+      htmlNotes.includes(`href="${escapeHtml(videoUrl)}"`) &&
+      /<a\b[^>]*>Видео<\/a>/.test(htmlNotes),
+  );
+}
+
+async function createTask(
+  name: string,
+  notes: string,
+  operation: string,
+  htmlNotes?: string,
+  videoUrl?: string,
+): Promise<{
+  gid: string;
+  name: string;
+  permalinkUrl: string;
+  notes: string;
+}> {
   const user = await getCurrentAsanaUser();
-  const notes = `Видео[${videoUrl}]`;
   const created = await asanaRequest(
     "https://app.asana.com/api/1.0/tasks",
     {
       method: "POST",
       body: JSON.stringify({
         data: {
-          name: "Проверка загрузки и публичной ссылки на видео",
-          notes,
+          name,
+          ...(htmlNotes ? { html_notes: htmlNotes } : { notes }),
           workspace: workspaceId,
-          projects: [myTasksProjectId],
           assignee: user.gid,
         },
       }),
     },
-    "Creating the Asana video test task",
+    operation,
   );
   if (!isRecord(created.data) || typeof created.data.gid !== "string") {
     throw new Error("Asana created no verifiable task ID.");
   }
 
   const verified = await asanaRequest(
-    `https://app.asana.com/api/1.0/tasks/${encodeURIComponent(created.data.gid)}?opt_fields=gid,name,notes,permalink_url,created_by.gid,assignee.gid,projects.gid`,
+    `https://app.asana.com/api/1.0/tasks/${encodeURIComponent(created.data.gid)}?opt_fields=gid,name,notes,html_notes,permalink_url,created_by.gid,assignee.gid,projects.gid`,
     {},
-    "Verifying the Asana video test task",
+    "Verifying the created Asana task",
   );
   const task = parseTask(verified.data);
   if (
+    task.name !== name ||
     task.created_by.gid !== user.gid ||
     task.assignee?.gid !== user.gid ||
-    !task.projects.some((project) => project.gid === myTasksProjectId) ||
-    task.notes !== notes
+    (htmlNotes && videoUrl
+      ? !containsVideoLink(task.html_notes, videoUrl)
+      : task.notes !== notes)
   ) {
     throw new Error(
-      `Asana task ${task.gid} was created, but creator, assignee, project, or video link did not verify.`,
+      `Asana task ${task.gid} was created, but creator, assignee, title, or description did not verify.`,
     );
   }
 
@@ -187,9 +297,44 @@ export async function createVideoTestTask(videoUrl: string): Promise<{
     name: task.name,
     permalinkUrl:
       task.permalink_url ??
-      `https://app.asana.com/1/${workspaceId}/project/${myTasksProjectId}/task/${task.gid}`,
+      `https://app.asana.com/1/${workspaceId}/task/${task.gid}`,
     notes: task.notes,
   };
+}
+
+export async function createVideoTestTask(videoUrl: string): Promise<{
+  gid: string;
+  name: string;
+  permalinkUrl: string;
+  notes: string;
+}> {
+  validateVideoUrl(videoUrl);
+  return createTask(
+    "Проверка загрузки и ссылки для сотрудников Playrix",
+    `Видео: ${videoUrl}`,
+    "Creating the Asana video test task",
+    `<body><a href="${escapeHtml(videoUrl)}">Видео</a></body>`,
+    videoUrl,
+  );
+}
+
+export async function createBugReportTask(
+  draft: BugReportTaskDraft,
+): Promise<{
+  gid: string;
+  name: string;
+  permalinkUrl: string;
+  notes: string;
+}> {
+  const notes = buildBugReportNotes(draft);
+  const htmlNotes = draft.videoUrl ? buildBugReportHtmlNotes(draft) : undefined;
+  return createTask(
+    draft.title,
+    notes,
+    "Creating the Asana bug-report task",
+    htmlNotes,
+    draft.videoUrl,
+  );
 }
 
 export async function attachStagedFileToAsanaTask(

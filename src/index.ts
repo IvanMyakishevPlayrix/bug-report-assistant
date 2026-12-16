@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
   attachStagedFileToAsanaTask,
+  createBugReportTask,
   createVideoTestTask,
   getCurrentAsanaUser,
 } from "./asana.js";
@@ -12,13 +13,16 @@ import { getAsanaAccessToken } from "./credentials.js";
 import {
   completeGoogleDriveAuthorization,
   configureGoogleDriveClient,
+  getGoogleDriveConfiguration,
   startGoogleDriveAuthorization,
-  uploadVideoAndGetPublicLink,
+  uploadVideoAndGetLink,
   verifyGoogleDriveConnection,
 } from "./google-drive.js";
 import {
+  downloadLatestIosPhoto,
   copyIosBugFiles,
   downloadLatestIosVideo,
+  findLatestIosPhoto,
   findLatestIosVideo,
   listFishdomApps,
 } from "./ios.js";
@@ -104,7 +108,7 @@ server.registerTool(
   {
     title: "Find the newest iPhone video",
     description:
-      "Inspect only video file metadata under the connected iPhone's /DCIM folder and return the newest supported recording. Does not read or download video contents.",
+      "Inspect only video file metadata under the connected iPhone's /DCIM folder and return the newest supported recording. Reports an error instead of returning a recording whose timestamp is in the future. Does not read or download video contents.",
     inputSchema: z.object({}),
     annotations: {
       readOnlyHint: true,
@@ -115,6 +119,26 @@ server.registerTool(
     const video = findLatestIosVideo();
     return {
       content: [{ type: "text", text: JSON.stringify(video) }],
+    };
+  },
+);
+
+server.registerTool(
+  "find_latest_ios_photo",
+  {
+    title: "Find the newest iPhone photo",
+    description:
+      "Inspect only supported still-image metadata under the connected iPhone's /DCIM folder and return the newest photo. Does not read or download image contents.",
+    inputSchema: z.object({}),
+    annotations: {
+      readOnlyHint: true,
+      openWorldHint: false,
+    },
+  },
+  async () => {
+    const photo = findLatestIosPhoto();
+    return {
+      content: [{ type: "text", text: JSON.stringify(photo) }],
     };
   },
 );
@@ -141,6 +165,52 @@ server.registerTool(
     const video = await downloadLatestIosVideo(expectedVideo);
     return {
       content: [{ type: "text", text: JSON.stringify(video) }],
+    };
+  },
+);
+
+server.registerTool(
+  "download_latest_ios_photo",
+  {
+    title: "Download the confirmed iPhone photo",
+    description:
+      "After the user has reviewed and confirmed the candidate's name, date, and size, copy only that newest supported photo from /DCIM. Rechecks that it is still the newest photo and stores it in a private local staging folder.",
+    inputSchema: z.object({
+      remotePath: z.string().min(7).max(4096),
+      modifiedAt: z.string().datetime(),
+      sizeBytes: z.number().int().nonnegative(),
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  async (expectedPhoto) => {
+    const photo = await downloadLatestIosPhoto(expectedPhoto);
+    return {
+      content: [{ type: "text", text: JSON.stringify(photo) }],
+    };
+  },
+);
+
+server.registerTool(
+  "get_bug_report_settings",
+  {
+    title: "Get the configured bug-report destination",
+    description:
+      "Return the configured Google Drive folder path/link and whether the optional local Drive API fallback is authorized. Never returns credentials or tokens.",
+    inputSchema: z.object({}),
+    annotations: {
+      readOnlyHint: true,
+      openWorldHint: false,
+    },
+  },
+  async () => {
+    const settings = getGoogleDriveConfiguration();
+    return {
+      content: [{ type: "text", text: JSON.stringify(settings) }],
     };
   },
 );
@@ -238,11 +308,11 @@ server.registerTool(
 );
 
 server.registerTool(
-  "upload_video_and_get_public_link",
+  "upload_video_and_get_link",
   {
-    title: "Upload video, share it, and verify its link",
+    title: "Upload video through the Drive API fallback",
     description:
-      "Use Google Drive API v3 only: verify the exact VideoAddQA/Fishdom/FD Иван Мякишев folder, resumably upload one video from private report staging, create an anyone-reader permission, fetch webViewLink, and check it without authentication. Reports Workspace policy restrictions and never attempts to bypass them.",
+      "Fallback only when Google Drive for Desktop sync and the normal Drive web interface cannot complete the upload. Verify the user's configured company folder, avoid overwriting an existing filename, resumably upload one video from private report staging, and return its webViewLink. Do not inspect or change per-file permissions; rely on the folder's existing company access.",
     inputSchema: z.object({
       localPath: z.string().min(1).max(4096),
     }),
@@ -254,7 +324,7 @@ server.registerTool(
     },
   },
   async ({ localPath }) => {
-    const file = await uploadVideoAndGetPublicLink(localPath);
+    const file = await uploadVideoAndGetLink(localPath);
     return {
       content: [{ type: "text", text: JSON.stringify(file) }],
     };
@@ -266,7 +336,7 @@ server.registerTool(
   {
     title: "Create an Asana test task with the video link",
     description:
-      "Create and verify a test task in the authenticated user's Playrix My Tasks project, with the Drive URL in the exact text format Видео[link].",
+      "Create and verify a test task in the authenticated user's Playrix My Tasks project, with a clickable Видео hyperlink to the Google Drive video.",
     inputSchema: z.object({
       videoUrl: z.string().url().max(4096),
     }),
@@ -279,6 +349,50 @@ server.registerTool(
   },
   async ({ videoUrl }) => {
     const task = await createVideoTestTask(videoUrl);
+    return {
+      content: [{ type: "text", text: JSON.stringify(task) }],
+    };
+  },
+);
+
+server.registerTool(
+  "create_bug_report_task",
+  {
+    title: "Create an Asana bug-report task",
+    description:
+      "Create a bug-report task in the Playrix workspace and assign it to the authenticated user so it appears in My Tasks. Require at least one reproduction step, an actual result (ФР), and reproducibility. Ask the user for any missing required information. Include an expected result (ОР) only when provided. Follow the workflow's video default unless the user says there is no video; when included, provide videoUrl for a clickable Видео link. Leave unknown fields blank and do not invent report details.",
+    inputSchema: z.object({
+      title: z.string().trim().min(1).max(500),
+      deviceDependency: z
+        .string()
+        .trim()
+        .min(1)
+        .max(500)
+        .default("Не зависит от устройства"),
+      steps: z.array(z.string().trim().min(1).max(2000)).min(1).max(30),
+      actualResult: z.string().trim().min(1).max(8000),
+      expectedResult: z.string().max(8000).default(""),
+      reproducibility: z
+        .string()
+        .trim()
+        .min(1)
+        .max(500),
+      hasVideo: z.boolean(),
+      videoUrl: z.string().url().max(4096).optional(),
+    }),
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  },
+  async (draft) => {
+    const { videoUrl, ...report } = draft;
+    const task = await createBugReportTask({
+      ...report,
+      ...(videoUrl === undefined ? {} : { videoUrl }),
+    });
     return {
       content: [{ type: "text", text: JSON.stringify(task) }],
     };
