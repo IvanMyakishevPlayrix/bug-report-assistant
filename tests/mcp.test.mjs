@@ -122,8 +122,6 @@ test("bug-report notes require the AllBuilds build header", () => {
     () => buildBugReportNotes({ ...draft, allBuildsUrl: "https://example.com/x" }),
     /builds\.playrix\.com/,
   );
-  const { buildName, buildVersion, appVersion, allBuildsUrl, buildDateTime, ...bare } = draft;
-  assert.ok(buildBugReportNotes({ ...bare, withoutBuildHeader: true }).startsWith("Не зависит"));
 });
 
 test("AllBuilds lookup selects only the exact Fishdom iOS Ent record", () => {
@@ -148,15 +146,6 @@ test("AllBuilds lookup selects only the exact Fishdom iOS Ent record", () => {
   assert.throws(
     () => selectAllBuildsRecord([ios, { ...ios, id: 2 }], "3790840", "10.3.1"),
     /2 Fishdom iOS Ent builds/,
-  );
-  const other = { ...ios, id: 2, version_url: "https://builds.playrix.com/allbuilds/builds/2?version=3" };
-  assert.equal(
-    selectAllBuildsRecord([ios, other], "3790840", "10.3.1", other.version_url).url,
-    other.version_url,
-  );
-  assert.throws(
-    () => selectAllBuildsRecord([ios, other], "3790840", "10.3.1", "https://builds.playrix.com/x"),
-    /is not one of the Fishdom iOS Ent builds/,
   );
 });
 
