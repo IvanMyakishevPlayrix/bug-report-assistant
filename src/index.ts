@@ -410,7 +410,7 @@ server.registerTool(
   {
     title: "Create an Asana bug-report task",
     description:
-      "Create a bug-report task in the Playrix workspace and assign it to the authenticated user so it appears in My Tasks. Require at least one reproduction step, an actual result (ФР), and reproducibility. Ask the user for any missing required information. Include an expected result (ОР) only when provided. Follow the workflow's video default unless the user says there is no video; when included, provide videoUrl for a clickable Видео link. buildVersion (main app Build Version) and appVersion from log.txt/GameInfo.xml are required: the tool resolves the exact Fishdom iOS Ent record in AllBuilds and writes the build header (name, Version + AllBuilds link, build date). When several AllBuilds records match, pass the user's chosen record link as allBuildsUrl. If the AllBuilds lookup fails (token missing/expired, no match, several matches), no task is created and the error must be reported to the user. Leave unknown fields blank and do not invent report details.",
+      "Create a bug-report task in the Playrix workspace and assign it to the authenticated user so it appears in My Tasks. Require at least one reproduction step, an actual result (ФР), and reproducibility. Ask the user for any missing required information. Include an expected result (ОР) only when provided. Follow the workflow's video default unless the user says there is no video; when included, provide videoUrl for a clickable Видео link. buildVersion (main app Build Version) and appVersion from log.txt/GameInfo.xml are required: the tool resolves the exact Fishdom iOS Ent record in AllBuilds and writes the build header (name, Version + AllBuilds link, build date). When several AllBuilds records match, pass the user's chosen record link as allBuildsUrl. Only when the user explicitly says they will add the build header themselves (for example, a non-Ent build that AllBuilds lookup cannot resolve), set withoutBuildHeader: true and omit buildVersion/appVersion; never use it to skip a failed lookup on your own. If the AllBuilds lookup fails (token missing/expired, no match, several matches), no task is created and the error must be reported to the user. Leave unknown fields blank and do not invent report details.",
     inputSchema: z.object({
       title: z.string().trim().min(1).max(500),
       deviceDependency: z
@@ -429,8 +429,9 @@ server.registerTool(
         .max(500),
       hasVideo: z.boolean(),
       videoUrl: z.string().url().max(4096).optional(),
-      buildVersion: z.string().trim().regex(/^\d+$/),
-      appVersion: z.string().trim().regex(/^\d+(\.\d+)*$/),
+      withoutBuildHeader: z.boolean().default(false),
+      buildVersion: z.string().trim().regex(/^\d+$/).optional(),
+      appVersion: z.string().trim().regex(/^\d+(\.\d+)*$/).optional(),
       allBuildsUrl: z.string().trim().url().max(4096).optional(),
     }),
     annotations: {
@@ -441,15 +442,28 @@ server.registerTool(
     },
   },
   async (draft) => {
-    const { videoUrl, allBuildsUrl, ...report } = draft;
-    const build = await findAllBuildsRecord(draft.buildVersion, draft.appVersion, allBuildsUrl);
-    const task = await createBugReportTask({
-      ...report,
-      buildName: build.name,
-      allBuildsUrl: build.url,
-      buildDateTime: build.buildDateTime,
-      ...(videoUrl === undefined ? {} : { videoUrl }),
-    });
+    const { videoUrl, allBuildsUrl, buildVersion, appVersion, withoutBuildHeader, ...report } = draft;
+    const video = videoUrl === undefined ? {} : { videoUrl };
+    let task;
+    if (withoutBuildHeader) {
+      task = await createBugReportTask({ ...report, ...video, withoutBuildHeader: true });
+    } else {
+      if (!buildVersion || !appVersion) {
+        throw new Error(
+          "buildVersion and appVersion are required for the AllBuilds build header (or set withoutBuildHeader when the user said they will add it).",
+        );
+      }
+      const build = await findAllBuildsRecord(buildVersion, appVersion, allBuildsUrl);
+      task = await createBugReportTask({
+        ...report,
+        ...video,
+        buildVersion,
+        appVersion,
+        buildName: build.name,
+        allBuildsUrl: build.url,
+        buildDateTime: build.buildDateTime,
+      });
+    }
     return {
       content: [{ type: "text", text: JSON.stringify(task) }],
     };

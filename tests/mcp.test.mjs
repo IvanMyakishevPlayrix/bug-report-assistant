@@ -122,6 +122,8 @@ test("bug-report notes require the AllBuilds build header", () => {
     () => buildBugReportNotes({ ...draft, allBuildsUrl: "https://example.com/x" }),
     /builds\.playrix\.com/,
   );
+  const { buildName, buildVersion, appVersion, allBuildsUrl, buildDateTime, ...bare } = draft;
+  assert.ok(buildBugReportNotes({ ...bare, withoutBuildHeader: true }).startsWith("Не зависит"));
 });
 
 test("AllBuilds lookup selects only the exact Fishdom iOS Ent record", () => {

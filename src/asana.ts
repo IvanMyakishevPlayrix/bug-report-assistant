@@ -37,11 +37,13 @@ export interface BugReportTaskDraft {
   reproducibility: string;
   hasVideo?: boolean;
   videoUrl?: string;
-  buildVersion: string;
-  appVersion: string;
-  buildName: string;
-  allBuildsUrl: string;
-  buildDateTime: string;
+  /** Explicit opt-out: the user will add the build header and logs to the task themselves. */
+  withoutBuildHeader?: boolean;
+  buildVersion?: string;
+  appVersion?: string;
+  buildName?: string;
+  allBuildsUrl?: string;
+  buildDateTime?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -219,7 +221,7 @@ function buildBugReportSections(draft: BugReportTaskDraft): NoteSection[] {
   const steps = draft.steps
     .map((step, index) => `${index + 1}. ${step.trim()}`)
     .join("\n");
-  const sections: NoteSection[] = [buildHeaderSection(draft)];
+  const sections: NoteSection[] = draft.withoutBuildHeader ? [] : [buildHeaderSection(draft)];
   sections.push(
     { text: draft.deviceDependency, html: escapeHtml(draft.deviceDependency) },
     {
