@@ -15,7 +15,6 @@ import {
   completeGoogleDriveAuthorization,
   configureGoogleDriveClient,
   getGoogleDriveConfiguration,
-  shareDriveFileWithPlayrix,
   startGoogleDriveAuthorization,
   uploadVideoAndGetLink,
   verifyGoogleDriveConnection,
@@ -310,35 +309,11 @@ server.registerTool(
 );
 
 server.registerTool(
-  "share_video_with_playrix",
-  {
-    title: "Share a Drive video with everyone at Playrix",
-    description:
-      "Per the team's regulation, give everyone at playrix.com view access (anyone at Playrix with the link; never public, no notification emails) to one uploaded video by its Drive file ID, then verify the permission. Call it for every video uploaded through Drive for Desktop. Report any error to the user; do not claim the video is shared if this fails.",
-    inputSchema: z.object({
-      fileId: z.string().regex(/^[A-Za-z0-9_-]{10,256}$/),
-    }),
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-      openWorldHint: true,
-    },
-  },
-  async ({ fileId }) => {
-    const result = await shareDriveFileWithPlayrix(fileId);
-    return {
-      content: [{ type: "text", text: JSON.stringify(result) }],
-    };
-  },
-);
-
-server.registerTool(
   "upload_video_and_get_link",
   {
     title: "Upload video through the Drive API fallback",
     description:
-      "Fallback only when Google Drive for Desktop sync cannot complete the upload. Verify the user's configured folder, avoid overwriting an existing filename, resumably upload one video from private report staging, give everyone at playrix.com view access (link only, never public), and return its webViewLink.",
+      "Fallback only when Google Drive for Desktop sync and the normal Drive web interface cannot complete the upload. Verify the user's configured company folder, avoid overwriting an existing filename, resumably upload one video from private report staging, and return its webViewLink. Do not inspect or change per-file permissions; rely on the folder's existing company access.",
     inputSchema: z.object({
       localPath: z.string().min(1).max(4096),
     }),
@@ -386,18 +361,19 @@ server.registerTool(
   {
     title: "Find the Fishdom iOS Ent build in AllBuilds",
     description:
-      "Look up the exact Fishdom iOS Enterprise record in AllBuilds (https://builds.playrix.com/allbuilds) by the main app Build Version and app version from log.txt/GameInfo.xml. Returns the build name, AllBuilds link, and build date used in the task header. Reports an error (token missing/expired, no match, several matches) instead of guessing; relay any error to the user.",
+      "Look up the exact Fishdom iOS Enterprise record in AllBuilds (https://builds.playrix.com/allbuilds) by the main app Build Version and app version from log.txt/GameInfo.xml. Returns the build name, AllBuilds link, and build date used in the task header. Reports an error (token missing/expired, no match, several matches) instead of guessing; relay any error to the user. When several records match, pass the user's chosen record link as allBuildsUrl.",
     inputSchema: z.object({
       buildVersion: z.string().trim().regex(/^\d+$/),
       appVersion: z.string().trim().regex(/^\d+(\.\d+)*$/),
+      allBuildsUrl: z.string().trim().url().max(4096).optional(),
     }),
     annotations: {
       readOnlyHint: true,
       openWorldHint: true,
     },
   },
-  async ({ buildVersion, appVersion }) => {
-    const build = await findAllBuildsRecord(buildVersion, appVersion);
+  async ({ buildVersion, appVersion, allBuildsUrl }) => {
+    const build = await findAllBuildsRecord(buildVersion, appVersion, allBuildsUrl);
     return {
       content: [{ type: "text", text: JSON.stringify(build) }],
     };
@@ -409,7 +385,7 @@ server.registerTool(
   {
     title: "Create an Asana bug-report task",
     description:
-      "Create a bug-report task in the Playrix workspace and assign it to the authenticated user so it appears in My Tasks. Require at least one reproduction step, an actual result (ФР), and reproducibility. Ask the user for any missing required information. Include an expected result (ОР) only when provided. Follow the workflow's video default unless the user says there is no video; when included, provide videoUrl for a clickable Видео link. buildVersion (main app Build Version) and appVersion from log.txt/GameInfo.xml are required: the tool resolves the exact Fishdom iOS Ent record in AllBuilds and writes the build header (name, Version + AllBuilds link, build date). If the AllBuilds lookup fails (token missing/expired, no match, several matches), no task is created and the error must be reported to the user. Leave unknown fields blank and do not invent report details.",
+      "Create a bug-report task in the Playrix workspace and assign it to the authenticated user so it appears in My Tasks. Require at least one reproduction step, an actual result (ФР), and reproducibility. Ask the user for any missing required information. Include an expected result (ОР) only when provided. Follow the workflow's video default unless the user says there is no video; when included, provide videoUrl for a clickable Видео link. buildVersion (main app Build Version) and appVersion from log.txt/GameInfo.xml are required: the tool resolves the exact Fishdom iOS Ent record in AllBuilds and writes the build header (name, Version + AllBuilds link, build date). When several AllBuilds records match, pass the user's chosen record link as allBuildsUrl. If the AllBuilds lookup fails (token missing/expired, no match, several matches), no task is created and the error must be reported to the user. Leave unknown fields blank and do not invent report details.",
     inputSchema: z.object({
       title: z.string().trim().min(1).max(500),
       deviceDependency: z
@@ -430,6 +406,7 @@ server.registerTool(
       videoUrl: z.string().url().max(4096).optional(),
       buildVersion: z.string().trim().regex(/^\d+$/),
       appVersion: z.string().trim().regex(/^\d+(\.\d+)*$/),
+      allBuildsUrl: z.string().trim().url().max(4096).optional(),
     }),
     annotations: {
       readOnlyHint: false,
@@ -439,8 +416,8 @@ server.registerTool(
     },
   },
   async (draft) => {
-    const { videoUrl, ...report } = draft;
-    const build = await findAllBuildsRecord(draft.buildVersion, draft.appVersion);
+    const { videoUrl, allBuildsUrl, ...report } = draft;
+    const build = await findAllBuildsRecord(draft.buildVersion, draft.appVersion, allBuildsUrl);
     const task = await createBugReportTask({
       ...report,
       buildName: build.name,

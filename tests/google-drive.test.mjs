@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-test("Drive API fallback shares with the Playrix domain only and chooses a unique filename", async () => {
+test("Drive API fallback preserves folder access and chooses a unique filename", async () => {
   const previousHome = process.env.HOME;
   const previousClientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
   const previousRefreshToken = process.env.GOOGLE_DRIVE_REFRESH_TOKEN;
@@ -15,7 +15,6 @@ test("Drive API fallback shares with the Playrix domain only and chooses a uniqu
   const requests = [];
   const folderId = "1J0_ohBRIn_QIG2HmRnhorHzW9dPM0Ajm";
   const videoBytes = Buffer.from("test");
-  let granted = false;
 
   try {
     process.env.HOME = testHome;
@@ -97,18 +96,6 @@ test("Drive API fallback shares with the Playrix domain only and chooses a uniqu
       if (url.pathname === "/upload/session/test" && method === "PUT") {
         return Response.json({ id: "uploaded-file" });
       }
-      if (url.pathname === "/drive/v3/files/uploaded-file/permissions") {
-        if (method === "POST") {
-          granted = true;
-          return Response.json({ id: "perm-domain" });
-        }
-        return Response.json({
-          permissions: [
-            { id: "owner", type: "user", role: "owner" },
-            ...(granted ? [{ id: "perm-domain", type: "domain", role: "reader", domain: "playrix.com" }] : []),
-          ],
-        });
-      }
       if (url.pathname === "/drive/v3/files/uploaded-file") {
         return Response.json({
           id: "uploaded-file",
@@ -129,24 +116,15 @@ test("Drive API fallback shares with the Playrix domain only and chooses a uniqu
       name: "clip_1.MP4",
       sizeBytes: videoBytes.length,
       webViewLink: "https://drive.google.com/file/d/uploaded-file/view",
-      playrixAccess: "granted",
     });
     assert.ok(
       requests.some((request) =>
         (request.url.searchParams.get("q") ?? "").includes("name = 'clip_1.MP4'"),
       ),
     );
-    const grants = requests.filter(
-      (request) => request.url.pathname.endsWith("/permissions") && request.method === "POST",
+    assert.ok(
+      requests.every((request) => !request.url.pathname.includes("/permissions")),
     );
-    assert.equal(grants.length, 1);
-    assert.deepEqual(JSON.parse(grants[0].body), {
-      type: "domain",
-      domain: "playrix.com",
-      role: "reader",
-      allowFileDiscovery: false,
-    });
-    assert.equal(grants[0].url.searchParams.get("sendNotificationEmail"), "false");
   } finally {
     globalThis.fetch = previousFetch;
     if (previousHome === undefined) {

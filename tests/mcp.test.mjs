@@ -147,6 +147,15 @@ test("AllBuilds lookup selects only the exact Fishdom iOS Ent record", () => {
     () => selectAllBuildsRecord([ios, { ...ios, id: 2 }], "3790840", "10.3.1"),
     /2 Fishdom iOS Ent builds/,
   );
+  const other = { ...ios, id: 2, version_url: "https://builds.playrix.com/allbuilds/builds/2?version=3" };
+  assert.equal(
+    selectAllBuildsRecord([ios, other], "3790840", "10.3.1", other.version_url).url,
+    other.version_url,
+  );
+  assert.throws(
+    () => selectAllBuildsRecord([ios, other], "3790840", "10.3.1", "https://builds.playrix.com/x"),
+    /is not one of the Fishdom iOS Ent builds/,
+  );
 });
 
 test("video metadata with a future timestamp is rejected", () => {
@@ -198,7 +207,6 @@ test("stdio MCP server starts and advertises its workflow tools", async () => {
       "start_google_drive_authorization",
       "complete_google_drive_authorization",
       "verify_google_drive_connection",
-      "share_video_with_playrix",
       "upload_video_and_get_link",
       "create_video_test_task",
       "find_allbuilds_build",

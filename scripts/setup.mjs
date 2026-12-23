@@ -227,7 +227,7 @@ async function main() {
   process.stdout.write(
     "\nConfiguration saved to .env.local with owner-only permissions.\n" +
       `Drive destination: ${folderPath}\n` +
-      "Each uploaded video is shared with everyone at playrix.com (view, link only) through the Drive API.\n" +
+      "Setup does not change folder or file sharing.\n" +
       "Next: run `npm test`, then `npm run check:asana`, and start Claude Code in this folder.\n" +
       (configureDriveApi
         ? "After starting the server, complete the optional Drive OAuth flow with its start/complete authorization tools.\n"

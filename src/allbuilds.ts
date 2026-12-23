@@ -59,11 +59,23 @@ export function selectAllBuildsRecord(
   builds: RawBuild[],
   buildVersion: string,
   appVersion: string,
+  allBuildsUrl?: string,
 ): AllBuildsRecord {
   const expected = `${buildVersion} ${appVersion}`;
-  const matches = builds.filter(
+  const versionMatches = builds.filter(
     (build) => isFishdomIosEnterprise(build) && build.bundle_version?.trim() === expected,
   );
+  const selectedUrl = allBuildsUrl?.trim();
+  const matches = selectedUrl
+    ? versionMatches.filter((build) => build.version_url === selectedUrl)
+    : versionMatches;
+  if (selectedUrl && matches.length === 0 && versionMatches.length > 0) {
+    throw new Error(
+      `The AllBuilds link ${selectedUrl} is not one of the Fishdom iOS Ent builds with version "${expected}": ${versionMatches
+        .map((build) => build.version_url)
+        .join("; ")}.`,
+    );
+  }
   if (matches.length === 0) {
     throw new Error(
       `AllBuilds has no Fishdom iOS Ent build with version "${expected}". Check the build version or find the record manually at ${allBuildsBase}/allbuilds.`,
@@ -72,8 +84,11 @@ export function selectAllBuildsRecord(
   if (matches.length > 1) {
     throw new Error(
       `AllBuilds has ${matches.length} Fishdom iOS Ent builds with version "${expected}": ${matches
-        .map((build) => `${build.name} (${build.version_url})`)
-        .join("; ")}. Ask the user which one to use.`,
+        .map(
+          (build) =>
+            `${build.name.trim()} [branch: ${build.branch_name ?? "unknown"}] (${build.version_url})`,
+        )
+        .join("; ")}. Ask the user which one to use, then pass its link as allBuildsUrl.`,
     );
   }
   const [build] = matches as [RawBuild];
@@ -97,6 +112,7 @@ export function selectAllBuildsRecord(
 export async function findAllBuildsRecord(
   buildVersion: string,
   appVersion: string,
+  allBuildsUrl?: string,
 ): Promise<AllBuildsRecord> {
   if (!/^\d+$/.test(buildVersion) || !/^\d+(\.\d+)*$/.test(appVersion)) {
     throw new Error(
@@ -135,5 +151,5 @@ export async function findAllBuildsRecord(
       break;
     }
   }
-  return selectAllBuildsRecord(builds, buildVersion, appVersion);
+  return selectAllBuildsRecord(builds, buildVersion, appVersion, allBuildsUrl);
 }
